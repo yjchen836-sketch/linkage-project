@@ -39,8 +39,9 @@ Geometric quantities required:
                  α_GHI  – angle from HG to HI on green body
 
 Usage:
-  python linkage_analysis.py           # interactive (drag slider)
-  python linkage_analysis.py --static  # save PNG
+  python linkage_analysis.py             # interactive (drag slider)
+  python linkage_analysis.py --static    # save linkage_analysis.png
+  python linkage_analysis.py --dynamics  # velocity/accel/transmission/MA plots
 """
 
 import sys
@@ -306,6 +307,48 @@ def draw_mechanism(ax, r, trail_I=None, p=None):
 #  Relationship plots
 # ══════════════════════════════════════════════════════════════════════
 
+def compute_dynamics(kxs, traj):
+    """
+    Compute velocity, acceleration, transmission angles and mechanical advantage
+    from the swept trajectory.  All derivatives are w.r.t. K_x (slider position).
+
+    Returns dict:
+      vx, vy        – dI_x/dK_x, dI_y/dK_x  (velocity ratio)
+      ax_, ay_      – d²I/dK_x²               (acceleration ratio)
+      speed         – |dI/dK_x|               (scalar speed ratio = mech. advantage)
+      trans_D       – transmission angle at joint D  (blue CD vs cyan ED), degrees
+      trans_G       – transmission angle at joint G  (lt-green FG vs green GH), degrees
+    """
+    dk = kxs[1] - kxs[0] if len(kxs) > 1 else 1.0
+
+    Ix = traj['I'][:, 0]
+    Iy = traj['I'][:, 1]
+    vx  = np.gradient(Ix, kxs)
+    vy  = np.gradient(Iy, kxs)
+    ax_ = np.gradient(vx, kxs)
+    ay_ = np.gradient(vy, kxs)
+    speed = np.hypot(vx, vy)
+
+    # Transmission angle at D:
+    # angle between incoming link (C→D) and outgoing arm (E→D)
+    CD = traj['D'] - traj['C']
+    ED = traj['D'] - traj['E']
+    cos_D = np.einsum('ij,ij->i', CD, ED) / (
+        np.linalg.norm(CD, axis=1) * np.linalg.norm(ED, axis=1) + 1e-12)
+    trans_D = np.degrees(np.arccos(np.clip(np.abs(cos_D), 0, 1)))
+
+    # Transmission angle at G:
+    # angle between FG and GH
+    FG = traj['G'] - traj['F']
+    HG = traj['G'] - traj['H']
+    cos_G = np.einsum('ij,ij->i', FG, HG) / (
+        np.linalg.norm(FG, axis=1) * np.linalg.norm(HG, axis=1) + 1e-12)
+    trans_G = np.degrees(np.arccos(np.clip(np.abs(cos_G), 0, 1)))
+
+    return dict(vx=vx, vy=vy, ax_=ax_, ay_=ay_,
+                speed=speed, trans_D=trans_D, trans_G=trans_G)
+
+
 def draw_relations(axes, kxs, traj):
     ax1, ax2, ax3 = axes
     Ix     = traj['I'][:, 0]
@@ -446,9 +489,91 @@ def interactive_mode():
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Dynamics output  (--dynamics)
+# ══════════════════════════════════════════════════════════════════════
+
+def dynamics_mode():
+    """
+    Extended analysis page:
+      Row 1 – velocity ratio (dI_x/dK, dI_y/dK, scalar speed ratio)
+      Row 2 – acceleration ratio (d²I_x/dK², d²I_y/dK²)
+      Row 3 – transmission angles at D and G  +  mechanical advantage |dI/dK|
+    """
+    kxs, traj = sweep(n=800)
+    if len(kxs) == 0:
+        print("ERROR: No solution across full stroke — adjust P or SIGNS.")
+        sys.exit(1)
+
+    dyn = compute_dynamics(kxs, traj)
+
+    fig, axes = plt.subplots(3, 3, figsize=(16, 11))
+    fig.suptitle('Linkage Dynamics Analysis  (derivative w.r.t. K_x)',
+                 fontsize=14, fontweight='bold', y=0.99)
+
+    # ── Row 0: velocity ───────────────────────────────────────────────
+    _plot(axes[0, 0], kxs, dyn['vx'],    'dI_x / dK_x', 'Velocity  (I_x)',   '#E53935')
+    _plot(axes[0, 1], kxs, dyn['vy'],    'dI_y / dK_x', 'Velocity  (I_y)',   '#1565C0')
+    _plot(axes[0, 2], kxs, dyn['speed'], '|dI/dK_x|',   'Speed Ratio  |dI/dK|', '#FF8F00',
+          hline=1.0, hline_label='ratio = 1')
+
+    # ── Row 1: acceleration ───────────────────────────────────────────
+    _plot(axes[1, 0], kxs, dyn['ax_'], 'd²I_x / dK_x²', 'Accel  (I_x)', '#AD1457')
+    _plot(axes[1, 1], kxs, dyn['ay_'], 'd²I_y / dK_x²', 'Accel  (I_y)', '#00838F')
+    # phase portrait  dI_y vs dI_x
+    axes[1, 2].plot(dyn['vx'], dyn['vy'], '-', color='#6A1B9A', lw=2)
+    axes[1, 2].set_xlabel('dI_x / dK_x', fontsize=9)
+    axes[1, 2].set_ylabel('dI_y / dK_x', fontsize=9)
+    axes[1, 2].set_title('Velocity Phase Portrait', fontsize=9, fontweight='bold')
+    axes[1, 2].axhline(0, color='gray', lw=0.8, ls='--')
+    axes[1, 2].axvline(0, color='gray', lw=0.8, ls='--')
+    axes[1, 2].grid(True, alpha=0.3)
+
+    # ── Row 2: transmission angles & MA ──────────────────────────────
+    _plot(axes[2, 0], kxs, dyn['trans_D'], 'Angle (deg)',
+          'Transmission Angle at D\n(blue CD vs cyan ED)', '#1565C0',
+          hline=45, hline_label='45° limit', hline_color='red')
+    _plot(axes[2, 1], kxs, dyn['trans_G'], 'Angle (deg)',
+          'Transmission Angle at G\n(lt-green FG vs green GH)', '#2E7D32',
+          hline=45, hline_label='45° limit', hline_color='red')
+
+    # Mechanical advantage = scalar speed ratio (output / input displacement)
+    axes[2, 2].fill_between(kxs, dyn['speed'], alpha=0.25, color='#FF8F00')
+    axes[2, 2].plot(kxs, dyn['speed'], '-', color='#FF8F00', lw=2)
+    axes[2, 2].axhline(1.0, color='gray', lw=1, ls='--', label='ratio = 1')
+    axes[2, 2].set_xlabel('K_x', fontsize=9)
+    axes[2, 2].set_ylabel('|dI/dK_x|', fontsize=9)
+    axes[2, 2].set_title('Mechanical Advantage\n(output / input displacement)', fontsize=9, fontweight='bold')
+    axes[2, 2].legend(fontsize=8)
+    axes[2, 2].grid(True, alpha=0.3)
+    axes[2, 2].tick_params(labelsize=8)
+
+    fig.tight_layout()
+    out = 'linkage_dynamics.png'
+    plt.savefig(out, dpi=150, bbox_inches='tight')
+    print(f'Saved: {out}')
+    plt.show()
+
+
+def _plot(ax, x, y, ylabel, title, color,
+          hline=None, hline_label='', hline_color='gray'):
+    ax.plot(x, y, '-', color=color, lw=2)
+    ax.axhline(0, color='gray', lw=0.6, ls='--')
+    if hline is not None:
+        ax.axhline(hline, color=hline_color, lw=1.2, ls=':', label=hline_label)
+        ax.legend(fontsize=8)
+    ax.set_xlabel('K_x', fontsize=9)
+    ax.set_ylabel(ylabel, fontsize=9)
+    ax.set_title(title, fontsize=9, fontweight='bold')
+    ax.grid(True, alpha=0.3)
+    ax.tick_params(labelsize=8)
+
+
+# ══════════════════════════════════════════════════════════════════════
 
 if __name__ == '__main__':
     if '--static' in sys.argv:
         static_mode()
+    elif '--dynamics' in sys.argv:
+        dynamics_mode()
     else:
         interactive_mode()
